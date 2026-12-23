@@ -153,3 +153,6 @@ a.out.*
 
 AGENTS.local.md
 .pi/SYSTEM.md
+
+# Local third-party SDKs (not committed; downloaded/symlinked separately)
+/third-party/

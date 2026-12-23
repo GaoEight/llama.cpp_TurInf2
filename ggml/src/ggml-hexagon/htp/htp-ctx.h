@@ -21,6 +21,16 @@
 
 #define HTP_MAX_MMAPS 64
 
+// Frequency sampling (route A: 1ms DSP sampling thread)
+// Each sample: qtimer(19.2MHz), pcycles(core cycles), core_hz, hmx_hz.
+#define HTP_FREQ_SAMPLE_CAP 65536
+struct htp_freq_sample {
+    uint64_t qtimer;
+    uint64_t pcycles;
+    uint32_t core_hz;
+    uint32_t hmx_hz;
+};
+
 // Memory mapping
 struct htp_mmap {
     uint64_t size;
@@ -116,6 +126,12 @@ struct htp_context {
     void *                 main_stack;
     atomic_bool            killed;
     size_t                 footprint;
+
+    qurt_thread_t          freq_thread;
+    void *                 freq_stack;
+    struct htp_freq_sample * freq_buf;
+    atomic_uint            freq_written;
+    atomic_bool            freq_sampling;
 };
 
 static inline bool htp_ops_context_set_n_threads(struct htp_ops_context * octx, uint32_t n_threads) {
