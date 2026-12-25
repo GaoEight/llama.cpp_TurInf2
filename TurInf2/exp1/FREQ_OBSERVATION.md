@@ -224,6 +224,34 @@ SDK 确实有「直接投 MHz」的接口,但这和「分档位」不矛盾:
 
 对你最初实验目标的意义:v81 上「HMX 频率-时间」和「Q6 核心频率-时间」两条曲线都可以做;HMX 独立频率这一路在 v73 上是死路,在 v81 上是通的。
 
+### 5.5 频率域部件地图(Core = Q6 标量核 + HVX,绑定同一时钟)
+
+行文里「Core」指 `HAP_power_get_clk_Freq` 读回的那一路,严格说它是 **Q6 标量核(scalar core)** 的时钟,而 **HVX(向量单元)没有独立频率域,和 Q6 core 绑在同一颗钟上**。
+
+SDK `power_interfaces.md` 第 7 节原文:HVX 只支持开关,不支持调频(频率跟随核心)。
+
+> 用户 `总结.md` 还引了一句 Qualcomm 文档:"A DCVS_V3 configuration controls both the QDSP6 core voltage corner and the HVX clock corner — the two are programmed together by the same struct and cannot be voted independently." 即 core 与 HVX 的 corner 由同一个 struct 一起编程、无法独立投票。该句在 SDK `incs/` 里搜不到原文,来源待确认。
+
+所以 DSP 子系统实际是**三个频率域**:
+
+| 频率域 | 组成 | 读回 |
+|---|---|---|
+| 域 1 | Q6 标量核 + HVX(绑定) | ✅ `HAP_power_get_clk_Freq` |
+| 域 2 | HMX 矩阵单元(v75+ 独立) | ✅ `HAP_power_get_hmx_core_clk_Freq` |
+| 域 3 | 总线/DDR | ❌ 无读回,只能投票 |
+
+这解释了 free 模式里「core 利用率 20%」:那 20% 是 Q6+HVX 的忙碌占比,它们在等 HMX 出 matmul 结果,所以大部分时间空转——HMX 和总线是另外两个独立旋钮,当时被一起压到了最低。
+
+### 5.6 DCVS 调节粒度(约 50ms 量级)
+
+core 的 DCVS 爬升一档约需 **50ms 量级**(用户从 free2 采样数据观察,`总结.md` 记为 ~50ms;精确的「投票→生效」延迟还需专项测量)。这远大于单个 kernel 的 ms 级执行时间,所以「逐 kernel 调频」物理上不可行,可行粒度是 per-token(~55ms)或 per-phase。
+
+### 5.7 HMX 在 v73 上是「共用 Q6 时钟」,不是「跟随」
+
+v73(无独立 HMX 时钟域)上,HMX 不是「有一个独立钟去跟随 Q6」,而是**根本没有独立钟,和 Q6 标量核共用同一时钟域**,所以 HMX 频率天然等于 Q6 核心频率。
+
+证据见 4.3/4.4:SDK 只在「with separate HMX clock」时才描述「按 Q6 core 档选默认 HMX 时钟」;「without separate HMX clock」的芯片投/读 HMX 频率都被拒(`AEE_EBADPARM` / `-3`)。由「无独立 HMX 时钟」+「HMX 只能挂 Q6 这颗钟」推出,是唯一自洽解释(严格说仍是推断,SDK 无一句「v73 HMX = Q6 频率」的明文)。
+
 ---
 
 ## 6. 实测原始数据

@@ -156,3 +156,11 @@ AGENTS.local.md
 
 # Local third-party SDKs (not committed; downloaded/symlinked separately)
 /third-party/
+
+# Local dev / build / experiment artifacts (not committed)
+.clangd
+.devcontainer/
+CMakeUserPresets.json
+/pkg-android/
+/pkg-exp1/
+/TurInf2/exp1/results/
