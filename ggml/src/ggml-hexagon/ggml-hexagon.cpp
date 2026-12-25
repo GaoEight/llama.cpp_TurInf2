@@ -110,6 +110,11 @@ static int    opt_profile = 0; // profiling mode (0-disabled, 1-basic, 2-pmu)
 static bool   opt_hostbuf = false;
 static bool   opt_dma64   = false;
 static int    opt_power_mode = HTP_POWER_MODE_BURST; // DCVS/HMX power profile requested at session start
+static bool   opt_freq_sample = false; // 1ms frequency sampling (route A)
+static std::string opt_freq_csv = "/data/local/tmp/llama.cpp/freq_samples.csv"; // CSV output path on device
+static std::atomic<bool> ggml_hexagon_freq_dumped{false};
+
+static void ggml_hexagon_dump_freq_csv(remote_handle64 handle);
 
 static const std::pair<const char *, int> htp_power_mode_names[] = {
     { "low_power_saver",            HTP_POWER_MODE_LOW_POWER_SAVER },
@@ -120,6 +125,7 @@ static const std::pair<const char *, int> htp_power_mode_names[] = {
     { "high_performance",           HTP_POWER_MODE_HIGH_PERFORMANCE },
     { "sustained_high_performance", HTP_POWER_MODE_SUSTAINED_HIGH_PERFORMANCE },
     { "burst",                      HTP_POWER_MODE_BURST },
+    { "free",                       HTP_POWER_MODE_FREE },
     { "default",                    HTP_POWER_MODE_BURST }, // flip this to change the default mode
 };
 
@@ -872,6 +878,9 @@ inline void ggml_hexagon_session::free_fence(void * ptr, uint32_t n_slots) {
 
 static void ggml_backend_hexagon_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     auto sbuf = static_cast<ggml_hexagon_shared_buffer *>(buffer->context);
+    if (opt_freq_sample && sbuf->sess->valid_iface) {
+        ggml_hexagon_dump_freq_csv(sbuf->sess->handle);
+    }
     sbuf->sess->unclone_buffer(sbuf);
     delete sbuf;
 }
@@ -3330,6 +3339,26 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
     this->valid_iface = true;
     GGML_LOG_INFO("ggml-hex: %s power mode: %s\n", this->c_name(), htp_power_mode_to_str(opt_power_mode));
 
+    {
+        int32_t err_core, err_hmx, err_vapss, err_dma, err_hcp, err_streamer0, err_streamer1;
+        uint32_t hz_core, hz_hmx, hz_vapss, hz_dma, hz_hcp, hz_streamer0, hz_streamer1;
+        err = htp_iface_read_freq(this->handle,
+                &err_core, &hz_core, &err_hmx, &hz_hmx,
+                &err_vapss, &hz_vapss, &err_dma, &hz_dma,
+                &err_hcp, &hz_hcp, &err_streamer0, &hz_streamer0,
+                &err_streamer1, &hz_streamer1);
+        if (err != 0) {
+            GGML_LOG_ERROR("ggml-hex: %s read_freq failed: 0x%08x\n", this->c_name(), (unsigned) err);
+        } else {
+            GGML_LOG_INFO("ggml-hex: %s FREQ core=%u(err %d) hmx=%u(err %d) vapss=%u(err %d) dma=%u(err %d) hcp=%u(err %d) streamer0=%u(err %d) streamer1=%u(err %d)\n",
+                    this->c_name(),
+                    hz_core, (int) err_core, hz_hmx, (int) err_hmx,
+                    hz_vapss, (int) err_vapss, hz_dma, (int) err_dma,
+                    hz_hcp, (int) err_hcp, hz_streamer0, (int) err_streamer0,
+                    hz_streamer1, (int) err_streamer1);
+        }
+    }
+
     if (opt_profile) {
         htp_iface_pmu_conf pmu_conf{};
         std::copy(opt_pmu_evt.begin(), opt_pmu_evt.end(), pmu_conf.events);
@@ -3341,6 +3370,48 @@ void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) n
     }
 }
 
+static void ggml_hexagon_dump_freq_csv(remote_handle64 handle) {
+    if (ggml_hexagon_freq_dumped.exchange(true)) {
+        return;
+    }
+    FILE * f = fopen(opt_freq_csv.c_str(), "w");
+    if (!f) {
+        GGML_LOG_ERROR("ggml-hex: failed to open freq CSV '%s'\n", opt_freq_csv.c_str());
+        return;
+    }
+    fprintf(f, "qtimer_us,core_hz,hmx_hz,pcycles,qtimer\n");
+
+    const uint32_t chunk = 512;
+    uint32_t start = 0;
+    uint64_t total = 0;
+    while (true) {
+        htp_freq_chunk c;
+        memset(&c, 0, sizeof(c));
+        int err = htp_iface_read_freq_samples(handle, start, chunk, &c);
+        if (err != 0) {
+            GGML_LOG_ERROR("ggml-hex: read_freq_samples failed: 0x%08x\n", (unsigned) err);
+            break;
+        }
+        for (uint32_t i = 0; i < c.n; i++) {
+            uint64_t qtimer  = ((uint64_t) c.data[i*6+1] << 32) | c.data[i*6+0];
+            uint64_t pcycles = ((uint64_t) c.data[i*6+3] << 32) | c.data[i*6+2];
+            uint32_t core_hz = c.data[i*6+4];
+            uint32_t hmx_hz  = c.data[i*6+5];
+            uint64_t qtimer_us = qtimer * 1000000ull / 19200000ull;
+            fprintf(f, "%llu,%u,%u,%llu,%llu\n",
+                    (unsigned long long) qtimer_us, core_hz, hmx_hz,
+                    (unsigned long long) pcycles, (unsigned long long) qtimer);
+        }
+        total += c.n;
+        start += c.n;
+        if (c.n < chunk) {
+            break;
+        }
+    }
+    fclose(f);
+    GGML_LOG_INFO("ggml-hex: wrote %llu freq samples to %s\n", (unsigned long long) total, opt_freq_csv.c_str());
+}
+
 void ggml_hexagon_session::release() noexcept(true) {
     GGML_LOG_INFO("ggml-hex: releasing session: %s\n", this->name.c_str());
 
@@ -3349,6 +3420,10 @@ void ggml_hexagon_session::release() noexcept(true) {
     int err;
 
     if (this->valid_iface) {
+        if (opt_freq_sample) {
+            ggml_hexagon_dump_freq_csv(this->handle);
+        }
+
         // Stop dspqueue/opbatch processing
         err = htp_iface_stop(this->handle);
         if (err != 0) {
@@ -8435,6 +8510,17 @@ static void ggml_hexagon_init(ggml_backend_reg * reg) {
             GGML_LOG_WARN("ggml-hex: unknown GGML_HEXAGON_POWER_MODE '%s', falling back to 'burst'\n", str_power_mode);
         } else {
             opt_power_mode = m;
+        }
+    }
+
+    {
+        const char * str_freq_sample = getenv("GGML_HEXAGON_FREQ_SAMPLE");
+        const char * str_freq_csv    = getenv("GGML_HEXAGON_FREQ_CSV");
+        if (str_freq_sample && atoi(str_freq_sample) != 0) {
+            opt_freq_sample = true;
+        }
+        if (str_freq_csv && str_freq_csv[0]) {
+            opt_freq_csv = str_freq_csv;
         }
     }
     opt_nhvx      = str_nhvx     ? strtoul(str_nhvx, NULL, 0)             : opt_nhvx;

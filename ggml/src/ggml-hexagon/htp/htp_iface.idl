@@ -10,6 +10,13 @@ struct htp_iface_pmu_conf {
     uint32 events[8];
 };
 
+// Chunk of frequency samples returned by read_freq_samples.
+// Each sample is 6 uint32: [qtimer_lo, qtimer_hi, pcycles_lo, pcycles_hi, core_hz, hmx_hz].
+struct htp_freq_chunk {
+    uint32 n;              // number of samples in this chunk
+    uint32 data[3072];     // flat sample data (512 samples * 6 uint32)
+};
+
 interface htp_iface : remote_handle64 {
     AEEResult start(in uint32 sess_id, in uint64 dsp_queue_id, in uint32 n_hvx, in uint32 n_hmx, in uint64 max_vmem, in uint32 power_mode);
     AEEResult stop();
@@ -18,6 +25,8 @@ interface htp_iface : remote_handle64 {
     AEEResult profiler(in uint32 mode, in htp_iface_pmu_conf pmu);
     AEEResult etm(in uint32 enable);
     AEEResult hwinfo(rout uint32 n_threads, rout uint32 n_hvx, rout uint32 n_hmx, rout uint64 vtcm_size);
+    AEEResult read_freq(rout int32 err_core, rout uint32 hz_core, rout int32 err_hmx, rout uint32 hz_hmx, rout int32 err_vapss, rout uint32 hz_vapss, rout int32 err_dma, rout uint32 hz_dma, rout int32 err_hcp, rout uint32 hz_hcp, rout int32 err_streamer0, rout uint32 hz_streamer0, rout int32 err_streamer1, rout uint32 hz_streamer1);
+    AEEResult read_freq_samples(in uint32 start, in uint32 count, rout htp_freq_chunk chunk);
 };
 
 #endif /* HTP_IDL */

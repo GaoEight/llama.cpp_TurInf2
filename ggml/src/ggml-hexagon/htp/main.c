@@ -41,6 +41,7 @@
 #define WORK_QUEUE_CAPACITY    16
 #define WORK_QUEUE_STACK_SIZE  16384
 #define MAIN_THREAD_STACK_SIZE 32768
+#define FREQ_THREAD_STACK_SIZE 16384
 
 _Static_assert(WORK_QUEUE_MAX_N_THREADS >= HTP_MAX_NTHREADS,
                "work-queue thread cap must be >= HTP_MAX_NTHREADS");
@@ -370,6 +371,8 @@ static void vtcm_free(struct htp_context * ctx) {
 static void htp_main_thread(void * context);
 static void htp_packet_callback(dspqueue_t queue, int error, void * context);
 static void htp_error_callback(dspqueue_t queue, int error, void * context);
+static void htp_freq_thread(void * context);
+static int  htp_read_freq(HAP_Power_response_type type, uint32_t * hz);
 
 // Non-BURST modes leave DCVS enabled and keep the HTP awake.
 // BURST pins all corners to MAX and disables DCVS.
@@ -387,6 +390,7 @@ struct htp_power_profile {
     uint32_t hmx_max_corner;
     uint32_t hmx_target_corner;
     uint32_t hmx_perf_mode;
+    boolean  hmx_pick_default;
 };
 
 #define HTP_POWER_PROFILE_ENTRY(min_c, max_c, hmx_c) \
@@ -403,6 +407,7 @@ struct htp_power_profile {
         .hmx_max_corner     = (hmx_c), \
         .hmx_target_corner  = (hmx_c), \
         .hmx_perf_mode      = HAP_CLK_PERF_HIGH, \
+        .hmx_pick_default   = FALSE, \
     }
 
 static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] = {
@@ -433,6 +438,21 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
         .hmx_max_corner     = HAP_DCVS_EXP_VCORNER_MAX,
         .hmx_target_corner  = HAP_DCVS_EXP_VCORNER_MAX,
         .hmx_perf_mode      = HAP_CLK_PERF_HIGH,
+    },
+    [HTP_POWER_MODE_FREE] = {
+        .dcvs_enable        = TRUE,
+        .bus_min_corner     = HAP_DCVS_VCORNER_SVS2,
+        .bus_max_corner     = HAP_DCVS_VCORNER_TURBO_PLUS,
+        .bus_target_corner  = HAP_DCVS_VCORNER_SVS2,
+        .core_min_corner    = HAP_DCVS_VCORNER_SVS2,
+        .core_max_corner    = HAP_DCVS_VCORNER_TURBO_PLUS,
+        .core_target_corner = HAP_DCVS_VCORNER_SVS2,
+        .sleep_disable      = FALSE,
+        .hmx_min_corner     = 0,
+        .hmx_max_corner     = 0,
+        .hmx_target_corner  = 0,
+        .hmx_perf_mode      = HAP_CLK_PERF_HIGH,
+        .hmx_pick_default   = TRUE,
     },
 };
 
@@ -624,11 +644,14 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
         request.hmx_v2.set_power     = TRUE;
         request.hmx_v2.power_up      = TRUE;
         request.hmx_v2.set_clock     = TRUE;
-        request.hmx_v2.target_corner = pwr->hmx_target_corner;
-        request.hmx_v2.min_corner    = pwr->hmx_min_corner;
-        request.hmx_v2.max_corner    = pwr->hmx_max_corner;
-        request.hmx_v2.perf_mode     = pwr->hmx_perf_mode;
-        FARF(ALWAYS, "Setting HMX clock\n");
+        request.hmx_v2.pick_default  = pwr->hmx_pick_default;
+        if (!pwr->hmx_pick_default) {
+            request.hmx_v2.target_corner = pwr->hmx_target_corner;
+            request.hmx_v2.min_corner    = pwr->hmx_min_corner;
+            request.hmx_v2.max_corner    = pwr->hmx_max_corner;
+            request.hmx_v2.perf_mode     = pwr->hmx_perf_mode;
+        }
+        FARF(ALWAYS, "Setting HMX clock (pick_default %d)\n", (int) pwr->hmx_pick_default);
         err = HAP_power_set((void *) ctx, &request);
         if (err != AEE_SUCCESS) {
             FARF(ERROR, "ggml-hex: error setting HMX clock.");
@@ -703,6 +726,28 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
         }
     }
 
+    // Start frequency sampling thread (route A)
+    ctx->freq_buf = memalign(64, sizeof(struct htp_freq_sample) * HTP_FREQ_SAMPLE_CAP);
+    ctx->freq_stack = memalign(4096, FREQ_THREAD_STACK_SIZE);
+    atomic_store(&ctx->freq_written, 0);
+    atomic_store(&ctx->freq_sampling, true);
+    if (ctx->freq_buf && ctx->freq_stack) {
+        qurt_thread_attr_t fattr;
+        qurt_thread_attr_init(&fattr);
+        qurt_thread_attr_set_stack_addr(&fattr, ctx->freq_stack);
+        qurt_thread_attr_set_stack_size(&fattr, FREQ_THREAD_STACK_SIZE);
+        qurt_thread_attr_set_priority(&fattr, main_prio + 5);
+        qurt_thread_attr_set_name(&fattr, "htp-freq");
+
+        int ferr = qurt_thread_create(&ctx->freq_thread, &fattr, htp_freq_thread, ctx);
+        if (ferr) {
+            FARF(ERROR, "Unable to create htp freq thread: %d", ferr);
+            ctx->freq_thread = 0;
+        }
+    } else {
+        FARF(ERROR, "Unable to allocate freq sampling buffer/stack");
+    }
+
     FARF(HIGH, "session %u started: n-hvx %u vtcm-size %zu vtcm-rctx %u n-threads %u thread-id %d thread-prio %d \n",
          sess_id, hw_nhvx, ctx->vtcm_size, ctx->vtcm_rctx, ctx->n_threads, ctx->thread_id, ctx->thread_prio);
 
@@ -721,6 +766,13 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
         int status;
         (void) qurt_thread_join(ctx->main_thread, &status);
         ctx->main_thread = 0;
+    }
+
+    if (ctx->freq_thread) {
+        atomic_store(&ctx->freq_sampling, false);
+        int status;
+        (void) qurt_thread_join(ctx->freq_thread, &status);
+        ctx->freq_thread = 0;
     }
 
     int err = dspqueue_close(ctx->dsp_queue); ctx->dsp_queue = NULL;
@@ -747,6 +799,15 @@ AEEResult htp_iface_stop(remote_handle64 handle) {
         free(ctx->ddr_spad_base);
         ctx->ddr_spad_base = NULL;
         ctx->ddr_spad_size = 0;
+    }
+
+    if (ctx->freq_buf) {
+        free(ctx->freq_buf);
+        ctx->freq_buf = NULL;
+    }
+    if (ctx->freq_stack) {
+        free(ctx->freq_stack);
+        ctx->freq_stack = NULL;
     }
 
     free(ctx);
@@ -780,6 +841,91 @@ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_
 
     *vtcm_size = vtcm_query_size();
 
+    return AEE_SUCCESS;
+}
+
+static int htp_read_freq(HAP_Power_response_type type, uint32_t * hz) {
+    HAP_power_response_t resp;
+    memset(&resp, 0, sizeof(resp));
+    resp.type = type;
+    int err = HAP_power_get(NULL, &resp);
+    if (err == 0 && hz) {
+        *hz = resp.clkFreqHz;
+    }
+    return err;
+}
+
+AEEResult htp_iface_read_freq(remote_handle64 handle,
+        int32_t * err_core, uint32_t * hz_core,
+        int32_t * err_hmx,  uint32_t * hz_hmx,
+        int32_t * err_vapss, uint32_t * hz_vapss,
+        int32_t * err_dma,   uint32_t * hz_dma,
+        int32_t * err_hcp,   uint32_t * hz_hcp,
+        int32_t * err_streamer0, uint32_t * hz_streamer0,
+        int32_t * err_streamer1, uint32_t * hz_streamer1) {
+    (void) handle;
+    *err_core      = htp_read_freq(HAP_power_get_clk_Freq, hz_core);
+    *err_hmx       = htp_read_freq(HAP_power_get_hmx_core_clk_Freq, hz_hmx);
+    *err_vapss     = htp_read_freq(HAP_power_get_vapss_core_clk_Freq, hz_vapss);
+    *err_dma       = htp_read_freq(HAP_power_get_dma_core_clk_Freq, hz_dma);
+    *err_hcp       = htp_read_freq(HAP_power_get_hcp_core_clk_Freq, hz_hcp);
+    *err_streamer0 = htp_read_freq(HAP_power_get_streamer0_core_clk_Freq, hz_streamer0);
+    *err_streamer1 = htp_read_freq(HAP_power_get_streamer1_core_clk_Freq, hz_streamer1);
+    return AEE_SUCCESS;
+}
+
+static void htp_freq_thread(void * context) {
+    struct htp_context * ctx = (struct htp_context *) context;
+
+    while (atomic_load(&ctx->freq_sampling)) {
+        uint32_t idx = atomic_load(&ctx->freq_written);
+        if (idx < HTP_FREQ_SAMPLE_CAP) {
+            struct htp_freq_sample * s = &ctx->freq_buf[idx];
+            s->qtimer  = HAP_perf_get_qtimer_count();
+            s->pcycles = HAP_perf_get_pcycles();
+            s->core_hz = 0;
+            s->hmx_hz  = 0;
+            htp_read_freq(HAP_power_get_clk_Freq, &s->core_hz);
+            htp_read_freq(HAP_power_get_hmx_core_clk_Freq, &s->hmx_hz);
+            atomic_store(&ctx->freq_written, idx + 1);
+        } else {
+            atomic_store(&ctx->freq_sampling, false);
+        }
+        qurt_sleep(1000); // 1 ms
+    }
+}
+
+static inline void htp_freq_pack(uint32_t * dst, const struct htp_freq_sample * s) {
+    dst[0] = (uint32_t) (s->qtimer  & 0xffffffffu);
+    dst[1] = (uint32_t) (s->qtimer  >> 32);
+    dst[2] = (uint32_t) (s->pcycles & 0xffffffffu);
+    dst[3] = (uint32_t) (s->pcycles >> 32);
+    dst[4] = s->core_hz;
+    dst[5] = s->hmx_hz;
+}
+
+AEEResult htp_iface_read_freq_samples(remote_handle64 handle, uint32_t start, uint32_t count, htp_freq_chunk * chunk) {
+    struct htp_handle * h = (struct htp_handle *) handle;
+    if (!h || !h->ctx) {
+        return AEE_EBADPARM;
+    }
+    struct htp_context * ctx = h->ctx;
+
+    // Stop the sampler so the buffer is stable while we read it.
+    atomic_store(&ctx->freq_sampling, false);
+    if (ctx->freq_thread) {
+        int status;
+        (void) qurt_thread_join(ctx->freq_thread, &status);
+        ctx->freq_thread = 0;
+    }
+
+    uint32_t written = atomic_load(&ctx->freq_written);
+    uint32_t n = 0;
+    for (uint32_t i = start; i < written && n < count; i++) {
+        htp_freq_pack(&chunk->data[n * 6], &ctx->freq_buf[i]);
+        n++;
+    }
+    chunk->n = n;
     return AEE_SUCCESS;
 }
 

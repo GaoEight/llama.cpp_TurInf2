@@ -83,11 +83,10 @@ function(build_htp_skel V)
     set(HTP_PROJECTS ${HTP_PROJECTS} PARENT_SCOPE)
 endfunction()
 
-build_htp_skel(v73)
-build_htp_skel(v75)
-build_htp_skel(v79)
-build_htp_skel(v81)
-build_htp_skel(v85)
+set(GGML_HEXAGON_HTP_ARCHS "v73;v75;v79;v81;v85" CACHE STRING "ggml-hexagon: HTP skel DSP versions to build")
+foreach(V ${GGML_HEXAGON_HTP_ARCHS})
+    build_htp_skel(${V})
+endforeach()
 
 # Install Hexagon skels required at runtime
 install(FILES ${HTP_SKELS} TYPE LIB)
