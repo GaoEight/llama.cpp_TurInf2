@@ -250,6 +250,7 @@ if (LLAMA_BUILD_COMMON AND LLAMA_BUILD_EXAMPLES)
     add_subdirectory(examples)
     add_subdirectory(pocs)
     add_subdirectory(TurInf2/exp1)
+    add_subdirectory(TurInf2/exp2)
 endif()
 
 if (LLAMA_BUILD_COMMON AND LLAMA_BUILD_TOOLS)
