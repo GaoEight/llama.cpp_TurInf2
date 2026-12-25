@@ -163,4 +163,6 @@ AGENTS.local.md
 CMakeUserPresets.json
 /pkg-android/
 /pkg-exp1/
+/pkg-exp2/
 /TurInf2/exp1/results/
+/TurInf2/exp2/results/

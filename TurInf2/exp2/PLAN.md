@@ -52,10 +52,11 @@ TurInf2/exp2/
 ├── run.sh
 └── htp/
     ├── hmx-queue.c
-    └── hmx-power-hook.h
+    ├── hmx-power-hook.h
+    └── inject.cmake
 ```
 
-这些文件是后续讨论通过后再实现的内容，目前只创建本计划文档。
+实验实现采用以上目录结构；`results/` 和 `pkg-exp2/` 为本地生成内容，不纳入版本控制。
 
 ## 5. 各部分设计
 
@@ -78,7 +79,7 @@ TurInf2/exp2/
 - 全局/单 session 的 `power_on_qtimer`、`busy_ticks`、`last_stop_qtimer`、`hmx_call_count`；
 - 在 `d->func(d->data)` 前后读取 QTimer 并累加；
 - 收到 `HMX_QUEUE_SUSPEND` 时输出一条紧凑的累计统计；
-- 统计至少包括 `total_us`、`busy_us`、`idle_us`、`busy_ratio`、`idle_ratio`、`calls`、`overflow`；
+- 统计包括原始 QTimer、`busy_ticks`、`total_us`、`busy_us`、`idle_us`、`busy_ppm`、`idle_ppm`、`calls`、`overflow`；
 - 日志使用固定机器可解析前缀，例如 `EXP2_HMX_SUMMARY`，由 `run.sh` 取最后一条有效记录生成最终结果。
 
 当前实验固定 `GGML_HEXAGON_DEVICES=HTP0`，单 HMX queue，因此首版使用文件内状态即可。若以后支持多 session，再把统计状态放入 queue 实例，避免多设备串数据。
@@ -115,13 +116,13 @@ forced include 只应用于 DSP `main.c`，不会影响 Android 主机端或其�
 包含两部分：
 
 - 创建并安装 `llama3-hmx-idle-demo`，链接 `llama` 和线程库，使用 C++17；
-- 遍历当前构建中存在的 `ggml-htp-${DSP_VERSION}` target：
-  - 从 target 的 `SOURCES` 移除原生 `hmx-queue.c`；
-  - 加入 `exp2/htp/hmx-queue.c`；
-  - 仅对原生 `main.c` 添加 `-include ${...}/hmx-power-hook.h`；
-  - 保持原 target 的 IDL、链接、SWIV post-build 和 install 规则不变。
+- 原生 HTP 使用 `ExternalProject_Add` 独立配置，主构建中没有可直接修改的 `ggml-htp-${DSP_VERSION}` target；
+- 在 `exp2` 的 binary dir 中复制原生 HTP 源码，只将副本中的 `hmx-queue.c` 替换为实验实现；
+- 为每个 DSP arch 创建 `htp-exp2-${DSP_VERSION}` ExternalProject，沿用原生 toolchain、IDL、SWIV 和安装规则；
+- 通过 `CMAKE_PROJECT_INCLUDE` 仅对副本的 `main.c` 添加 `-include ${...}/hmx-power-hook.h`；
+- 实验 skel 输出到 exp2 独立目录，再安装到 `pkg-exp2`，不修改原生源码目录。
 
-增加 configure 时检查：Hexagon 开启但没有找到 HTP target 或源文件替换失败时直接报错，避免悄悄构建出“没有统计数据”的实验包。
+源文件复制或 ExternalProject 配置失败时 CMake 直接报错，避免构建出没有统计数据的实验包。
 
 根目录 `CMakeLists.txt` 只需在 `LLAMA_BUILD_EXAMPLES` 分支中增加：
 
@@ -146,7 +147,7 @@ add_subdirectory(TurInf2/exp2)
 预期机器可读摘要类似：
 
 ```text
-EXP2_HMX_SUMMARY total_us=1250000 busy_us=420000 idle_us=830000 busy_ratio=0.336000 idle_ratio=0.664000 calls=12345 overflow=0
+EXP2_HMX_SUMMARY power_on_qtimer=1000000 last_stop_qtimer=25000000 busy_ticks=8064000 total_us=1250000 busy_us=420000 idle_us=830000 busy_ppm=336000 idle_ppm=664000 calls=12345 overflow=0
 ```
 
 含义：从上电到 HTP 计算结束共 1.25 秒，HMX kernel 执行 0.42 秒，其余 0.83 秒均为本实验定义下的空闲。
