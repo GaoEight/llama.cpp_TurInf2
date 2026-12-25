@@ -390,6 +390,7 @@ struct htp_power_profile {
     uint32_t hmx_max_corner;
     uint32_t hmx_target_corner;
     uint32_t hmx_perf_mode;
+    boolean  hmx_pick_default;
 };
 
 #define HTP_POWER_PROFILE_ENTRY(min_c, max_c, hmx_c) \
@@ -406,6 +407,7 @@ struct htp_power_profile {
         .hmx_max_corner     = (hmx_c), \
         .hmx_target_corner  = (hmx_c), \
         .hmx_perf_mode      = HAP_CLK_PERF_HIGH, \
+        .hmx_pick_default   = FALSE, \
     }
 
 static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] = {
@@ -436,6 +438,21 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
         .hmx_max_corner     = HAP_DCVS_EXP_VCORNER_MAX,
         .hmx_target_corner  = HAP_DCVS_EXP_VCORNER_MAX,
         .hmx_perf_mode      = HAP_CLK_PERF_HIGH,
+    },
+    [HTP_POWER_MODE_FREE] = {
+        .dcvs_enable        = TRUE,
+        .bus_min_corner     = HAP_DCVS_VCORNER_SVS2,
+        .bus_max_corner     = HAP_DCVS_VCORNER_TURBO_PLUS,
+        .bus_target_corner  = HAP_DCVS_VCORNER_SVS2,
+        .core_min_corner    = HAP_DCVS_VCORNER_SVS2,
+        .core_max_corner    = HAP_DCVS_VCORNER_TURBO_PLUS,
+        .core_target_corner = HAP_DCVS_VCORNER_SVS2,
+        .sleep_disable      = FALSE,
+        .hmx_min_corner     = 0,
+        .hmx_max_corner     = 0,
+        .hmx_target_corner  = 0,
+        .hmx_perf_mode      = HAP_CLK_PERF_HIGH,
+        .hmx_pick_default   = TRUE,
     },
 };
 
@@ -627,11 +644,14 @@ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp
         request.hmx_v2.set_power     = TRUE;
         request.hmx_v2.power_up      = TRUE;
         request.hmx_v2.set_clock     = TRUE;
-        request.hmx_v2.target_corner = pwr->hmx_target_corner;
-        request.hmx_v2.min_corner    = pwr->hmx_min_corner;
-        request.hmx_v2.max_corner    = pwr->hmx_max_corner;
-        request.hmx_v2.perf_mode     = pwr->hmx_perf_mode;
-        FARF(ALWAYS, "Setting HMX clock\n");
+        request.hmx_v2.pick_default  = pwr->hmx_pick_default;
+        if (!pwr->hmx_pick_default) {
+            request.hmx_v2.target_corner = pwr->hmx_target_corner;
+            request.hmx_v2.min_corner    = pwr->hmx_min_corner;
+            request.hmx_v2.max_corner    = pwr->hmx_max_corner;
+            request.hmx_v2.perf_mode     = pwr->hmx_perf_mode;
+        }
+        FARF(ALWAYS, "Setting HMX clock (pick_default %d)\n", (int) pwr->hmx_pick_default);
         err = HAP_power_set((void *) ctx, &request);
         if (err != AEE_SUCCESS) {
             FARF(ERROR, "ggml-hex: error setting HMX clock.");
