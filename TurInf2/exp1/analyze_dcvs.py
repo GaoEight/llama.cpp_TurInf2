@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import csv
 import re
+import statistics
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 NAME_RE = re.compile(r"dcvs-(?P<mode>.+)-(?P<timestamp>\d{8}-\d{6})-r(?P<run>\d+)\.csv$")
@@ -23,6 +25,8 @@ def summarize(sample_path):
     pcycles = [int(row["pcycles"]) for row in rows]
     if min(core + hmx) <= 0 or any(b <= a for a, b in zip(qtimer, qtimer[1:])):
         raise ValueError(f"invalid frequency or QTimer data: {sample_path}")
+    if any(b < a for a, b in zip(pcycles, pcycles[1:])):
+        raise ValueError(f"non-monotonic pcycles data: {sample_path}")
 
     denominator = sum(
         (qtimer[index] - qtimer[index - 1]) / 19200000 * core[index]
@@ -68,6 +72,31 @@ def main():
         writer = csv.DictWriter(stream, fieldnames=list(summaries[0]))
         writer.writeheader()
         writer.writerows(summaries)
+
+    grouped = defaultdict(list)
+    for item in summaries:
+        grouped[item["mode"]].append(item)
+    aggregates = []
+    for mode, items in sorted(grouped.items()):
+        speeds = [item["decode_tokens_per_second"] for item in items]
+        aggregates.append({
+            "mode": mode,
+            "runs": len(items),
+            "decode_tokens_per_second_median": statistics.median(speeds),
+            "decode_tokens_per_second_min": min(speeds),
+            "decode_tokens_per_second_max": max(speeds),
+            "core_busy_ratio_median": statistics.median(item["core_busy_ratio"] for item in items),
+            "core_levels_mhz": ";".join(sorted({level for item in items for level in item["core_levels_mhz"].split(";")}, key=float)),
+            "core_changes_median": statistics.median(item["core_changes"] for item in items),
+            "hmx_levels_mhz": ";".join(sorted({level for item in items for level in item["hmx_levels_mhz"].split(";")}, key=float)),
+            "hmx_changes_median": statistics.median(item["hmx_changes"] for item in items),
+        })
+    aggregate_output = result_dir / "aggregate.csv"
+    with aggregate_output.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(aggregates[0]))
+        writer.writeheader()
+        writer.writerows(aggregates)
+
     for item in summaries:
         print(
             f"{item['mode']} r{item['run']}: "
@@ -76,6 +105,7 @@ def main():
             f"decode={item['decode_tokens_per_second']} t/s"
         )
     print(f"Summary: {output}")
+    print(f"Aggregate: {aggregate_output}")
 
 
 if __name__ == "__main__":
