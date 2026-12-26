@@ -374,7 +374,6 @@ static void htp_error_callback(dspqueue_t queue, int error, void * context);
 static void htp_freq_thread(void * context);
 static int  htp_read_freq(HAP_Power_response_type type, uint32_t * hz);
 
-// Non-BURST modes leave DCVS enabled and keep the HTP awake.
 // BURST pins all corners to MAX and disables DCVS.
 // Corner constants are from HAP_power.h (HAP_dcvs_voltage_corner_t / HAP_dcvs_exp_vcorner_t).
 struct htp_power_profile {
@@ -453,6 +452,21 @@ static const struct htp_power_profile htp_power_profiles[HTP_POWER_MODE_COUNT] =
         .hmx_target_corner  = 0,
         .hmx_perf_mode      = HAP_CLK_PERF_HIGH,
         .hmx_pick_default   = TRUE,
+    },
+    [HTP_POWER_MODE_FREE_HMX_DCVS] = {
+        .dcvs_enable        = TRUE,
+        .bus_min_corner     = HAP_DCVS_VCORNER_SVS2,
+        .bus_max_corner     = HAP_DCVS_VCORNER_TURBO_PLUS,
+        .bus_target_corner  = HAP_DCVS_VCORNER_SVS2,
+        .core_min_corner    = HAP_DCVS_VCORNER_SVS2,
+        .core_max_corner    = HAP_DCVS_VCORNER_TURBO_PLUS,
+        .core_target_corner = HAP_DCVS_VCORNER_SVS2,
+        .sleep_disable      = FALSE,
+        .hmx_min_corner     = HAP_DCVS_EXP_VCORNER_MIN_SVS,
+        .hmx_max_corner     = HAP_DCVS_EXP_VCORNER_MAX,
+        .hmx_target_corner  = HAP_DCVS_EXP_VCORNER_MIN_SVS,
+        .hmx_perf_mode      = HAP_CLK_PERF_HIGH,
+        .hmx_pick_default   = FALSE,
     },
 };
 
