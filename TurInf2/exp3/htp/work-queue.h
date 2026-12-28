@@ -12,6 +12,8 @@ typedef void (*work_queue_func_t)(unsigned int n, unsigned int i, void *);
 struct work_queue_s;
 typedef struct work_queue_s * work_queue_t;
 
+struct htp_context;
+
 #define WORK_QUEUE_MAX_N_THREADS      10
 
 size_t       work_queue_sizeof(uint32_t n_threads, uint32_t capacity, uint32_t stack_size);

@@ -20,7 +20,7 @@ constexpr size_t CALIBRATION_ROUNDS = 32;
 
 struct calibration_sample {
     uint64_t cpu_before;
-    uint64_t qtimer;
+    uint64   qtimer; // IDL uint64 (unsigned long long), not uint64_t
     uint64_t cpu_after;
     uint32_t stage;
 };

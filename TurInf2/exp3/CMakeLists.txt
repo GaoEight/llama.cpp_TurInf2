@@ -33,6 +33,11 @@ if (GGML_HEXAGON)
     list(APPEND EXP3_GGML_SOURCES_NEW ${EXP3_HOST_SOURCE} ${CMAKE_CURRENT_SOURCE_DIR}/trace/exp3-host-trace.cpp)
     set_property(TARGET ggml-hexagon PROPERTY SOURCES "${EXP3_GGML_SOURCES_NEW}")
     target_include_directories(ggml-hexagon PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/trace)
+    # patched ggml-hexagon.cpp lives outside its source dir, restore the
+    # source-root include that the native same-dir quote includes relied on
+    target_include_directories(ggml-hexagon PRIVATE ${EXP3_HEXAGON_SOURCE_DIR})
+    # exp3 htp_iface.h (superset with trace rpc) must shadow the native one
+    target_include_directories(ggml-hexagon BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
     add_library(htp_iface_exp3 OBJECT ${CMAKE_CURRENT_BINARY_DIR}/htp_iface_stub.c)
     set_target_properties(htp_iface_exp3 PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -42,6 +47,8 @@ if (GGML_HEXAGON)
         ${HEXAGON_SDK_ROOT}/utils/examples
         ${CMAKE_CURRENT_SOURCE_DIR}/htp
         ${CMAKE_CURRENT_BINARY_DIR})
+    # qaic path (proj-qaic_src) is set by hexagon_fun.cmake, same as native ggml-hexagon
+    include(${HEXAGON_SDK_ROOT}/build/cmake/hexagon_fun.cmake)
     build_idl(${CMAKE_CURRENT_SOURCE_DIR}/htp/htp_iface.idl htp_iface_exp3)
     if (CMAKE_SYSTEM_NAME MATCHES Android)
         target_link_options(htp_iface_exp3 PUBLIC -llog -ldl)
@@ -93,6 +100,7 @@ if (GGML_HEXAGON)
             COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/htp ${EXP3_HTP_SOURCE_DIR}
             COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/trace/exp3-trace.c ${EXP3_HTP_SOURCE_DIR}/exp3-trace.c
             COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/trace/exp3-trace.h ${EXP3_HTP_SOURCE_DIR}/exp3-trace.h
+            ALWAYS 1
             DEPENDERS build)
         install(FILES ${EXP3_HTP_SKEL_DIR}/libggml-htp-${V}.so TYPE LIB)
     endforeach()

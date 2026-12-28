@@ -16,6 +16,8 @@
 extern "C" {
 #endif
 
+struct htp_context;
+
 // Define the HW descriptor structs here since the ones in HexSDK are a bit out of date
 typedef struct dma_descriptor_1d_s {
     void *   next;

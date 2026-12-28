@@ -34,6 +34,8 @@ enum hmx_queue_signal {
     HMX_QUEUE_KILL
 };
 
+struct htp_context;
+
 struct hmx_queue_desc {
     hmx_queue_func   func;
     void *           data;
