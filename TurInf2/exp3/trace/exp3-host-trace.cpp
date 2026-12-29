@@ -50,6 +50,7 @@ std::atomic<uint32_t> trace_mode { EXP3_TRACE_MODE_OFF };
 bool session_started = false;
 bool session_exported = false;
 bool session_calibrated = false;
+int64_t session_handle = -1;
 
 uint64_t host_now() {
     struct timespec ts;
@@ -138,6 +139,8 @@ bool write_dsp_events(int64_t handle, const std::filesystem::path & path, const 
             uint32_t count = std::min(512u, info.written[lane] - start);
             int err = htp_iface_trace_read(handle, lane, start, count, &chunk);
             if (err != 0 || chunk.n != count) {
+                std::fprintf(stderr, "EXP3_DEBUG read_fail lane=%u start=%u count=%u err=%d n=%u written=%u\n",
+                             lane, start, count, err, chunk.n, info.written[lane]);
                 ok = false;
                 break;
             }
@@ -202,7 +205,16 @@ void exp3_host_session_start(int64_t handle) {
         return;
     }
     session_started = true;
+    session_handle = handle;
     session_calibrated = calibrate(handle, 0);
+}
+
+void exp3_host_finalize() {
+    // session_handle is a remote_handle64 (unsigned), which reads as negative
+    // in int64_t, so guard on session_started instead of the handle value
+    if (session_started) {
+        exp3_host_export(session_handle);
+    }
 }
 
 void exp3_host_export(int64_t handle) {
@@ -219,6 +231,10 @@ void exp3_host_export(int64_t handle) {
     if (err != 0 || info.lanes > EXP3_TRACE_LANE_COUNT) {
         std::fprintf(stderr, "EXP3_TRACE_EXPORT status=%d lanes=%u\n", err ? err : 1, info.lanes);
         return;
+    }
+    for (uint32_t i = 0; i < info.lanes; ++i) {
+        std::fprintf(stderr, "EXP3_DEBUG lane=%u written=%u dropped=%u capacity=%u\n",
+                     i, info.written[i], info.dropped[i], info.capacity[i]);
     }
 
     const char * value = std::getenv("GGML_HEXAGON_TRACE_DIR");

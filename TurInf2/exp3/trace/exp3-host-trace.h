@@ -8,6 +8,7 @@
 uint32_t exp3_host_trace_mode();
 void exp3_host_session_start(int64_t handle);
 void exp3_host_export(int64_t handle);
+void exp3_host_finalize();
 
 class exp3_host_scope {
 public:

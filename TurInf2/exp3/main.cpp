@@ -185,6 +185,7 @@ int main(int argc, char ** argv) {
 
     llama_perf_sampler_print(smpl);
     llama_perf_context_print(ctx);
+    exp3_host_finalize();
     printf("EXP3_INFERENCE_END status=0 prompt_tokens=%d decoded_tokens=%d\n", n_prompt, n_decode);
     fflush(stdout);
 
