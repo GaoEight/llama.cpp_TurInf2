@@ -206,6 +206,7 @@ int main(int argc, char ** argv) {
     llama_perf_sampler_print(smpl);
     llama_perf_context_print(ctx);
     fprintf(stderr, "\n");
+    fprintf(stderr, "EXP1_INFERENCE_END status=0 decoded_tokens=%d\n", n_decode);
 
     llama_batch_ext_free(batch);
     llama_sampler_free(smpl);
